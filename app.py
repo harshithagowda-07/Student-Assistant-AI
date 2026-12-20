@@ -5,6 +5,7 @@ from google import genai
 from google.genai import types
 from gtts import gTTS
 from io import BytesIO
+from supabase import create_client
 
 # =====================================
 # PAGE CONFIG
@@ -18,22 +19,53 @@ st.set_page_config(
 )
 
 # =====================================
-# API CONFIGURATION
+# SECRETS AND CONNECTIONS
 # =====================================
 
 API_KEY = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
+SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
 
 MODEL = "gemini-3.8-flash"
 
 if not API_KEY:
-    st.error("Gemini API key is missing. Add GEMINI_API_KEY in Streamlit Secrets.")
+    st.error("Gemini API key missing. Check Streamlit Secrets.")
+    st.stop()
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    st.error("Supabase URL or Publishable Key missing. Check Streamlit Secrets.")
     st.stop()
 
 try:
     client = genai.Client(api_key=API_KEY)
+
+    if "supabase_client" not in st.session_state:
+        st.session_state.supabase_client = create_client(
+            SUPABASE_URL, SUPABASE_KEY
+        )
+
+    sb = st.session_state.supabase_client
+
 except Exception as e:
-    st.error(f"API connection error: {e}")
+    st.error(f"Connection error: {e}")
     st.stop()
+
+# =====================================
+# SESSION STATE
+# =====================================
+
+defaults = {
+    "user": None,
+    "messages": [],
+    "notes": "",
+    "quiz": "",
+    "study_tasks": [],
+    "completed_tasks": []
+}
+
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
 # =====================================
 # DESIGN
@@ -69,23 +101,108 @@ div[data-testid="stSidebar"] {
 """, unsafe_allow_html=True)
 
 # =====================================
-# SESSION STATE
+# LOGIN AND SIGNUP
 # =====================================
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+if st.session_state.user is None:
 
-if "notes" not in st.session_state:
-    st.session_state.notes = ""
+    st.markdown(
+        '<div class="main-title">🎓 Student Assistant AI</div>',
+        unsafe_allow_html=True
+    )
 
-if "quiz" not in st.session_state:
-    st.session_state.quiz = ""
+    st.markdown(
+        '<div class="sub-title">Your Smart Study Partner</div>',
+        unsafe_allow_html=True
+    )
 
-if "study_tasks" not in st.session_state:
-    st.session_state.study_tasks = []
+    st.divider()
 
-if "completed_tasks" not in st.session_state:
-    st.session_state.completed_tasks = []
+    st.subheader("🔐 Student Login / Signup")
+
+    tab1, tab2 = st.tabs(["Login", "Create Account"])
+
+    with tab1:
+        with st.form("login_form"):
+            email = st.text_input("Email")
+            password = st.text_input("Password", type="password")
+            login_button = st.form_submit_button(
+                "Login", use_container_width=True
+            )
+
+        if login_button:
+            try:
+                result = sb.auth.sign_in_with_password({
+                    "email": email,
+                    "password": password
+                })
+
+                if result.user:
+                    st.session_state.user = {
+                        "id": result.user.id,
+                        "email": result.user.email
+                    }
+                    st.success("Login successful!")
+                    st.rerun()
+
+            except Exception as e:
+                st.error(f"Login failed: {e}")
+
+    with tab2:
+        with st.form("signup_form"):
+            new_email = st.text_input("Enter Email")
+            new_password = st.text_input(
+                "Create Password", type="password"
+            )
+            confirm_password = st.text_input(
+                "Confirm Password", type="password"
+            )
+
+            signup_button = st.form_submit_button(
+                "Create Account", use_container_width=True
+            )
+
+        if signup_button:
+            if not new_email or not new_password:
+                st.warning("Please fill all fields.")
+
+            elif new_password != confirm_password:
+                st.error("Passwords do not match.")
+
+            elif len(new_password) < 6:
+                st.warning("Password must have at least 6 characters.")
+
+            else:
+                try:
+                    result = sb.auth.sign_up({
+                        "email": new_email,
+                        "password": new_password
+                    })
+
+                    if result.session and result.user:
+                        st.session_state.user = {
+                            "id": result.user.id,
+                            "email": result.user.email
+                        }
+                        st.success("Account created successfully!")
+                        st.rerun()
+                    else:
+                        st.success(
+                            "Account created! Please verify your email, "
+                            "then login."
+                        )
+
+                except Exception as e:
+                    st.error(f"Signup failed: {e}")
+
+    st.info("Create an account or login to use Student Assistant AI.")
+    st.stop()
+
+# =====================================
+# LOGGED IN USER
+# =====================================
+
+user_id = st.session_state.user["id"]
 
 # =====================================
 # HELPER FUNCTIONS
@@ -125,6 +242,20 @@ def make_voice(text, language):
     return audio
 
 
+def save_to_database(subject, question, answer):
+    try:
+        sb.table("student_data").insert({
+            "user_id": user_id,
+            "subject": subject,
+            "question": question,
+            "answer": answer
+        }).execute()
+        return True
+    except Exception as e:
+        st.error(f"Database save error: {e}")
+        return False
+
+
 # =====================================
 # SIDEBAR
 # =====================================
@@ -136,29 +267,31 @@ with st.sidebar:
 
     st.divider()
 
+    st.write("👤 Logged in as")
+    st.write(st.session_state.user["email"])
+
+    if st.button("🚪 Logout", use_container_width=True):
+        try:
+            sb.auth.sign_out()
+        except Exception:
+            pass
+
+        st.session_state.user = None
+        st.session_state.messages = []
+        st.rerun()
+
+    st.divider()
+
     st.subheader("📚 Select Subject")
 
     subjects = [
-        "General",
-        "Python",
-        "Java",
-        "C Programming",
-        "C++",
-        "Data Structures",
-        "Algorithms",
-        "DBMS",
-        "Computer Networks",
-        "Operating Systems",
-        "Software Engineering",
-        "Mathematics",
-        "Artificial Intelligence",
-        "Machine Learning",
-        "IoT",
-        "Theory of Computation",
-        "Web Development",
-        "Cloud Computing",
-        "Cyber Security",
-        "Blockchain"
+        "General", "Python", "Java", "C Programming", "C++",
+        "Data Structures", "Algorithms", "DBMS",
+        "Computer Networks", "Operating Systems",
+        "Software Engineering", "Mathematics",
+        "Artificial Intelligence", "Machine Learning",
+        "IoT", "Theory of Computation", "Web Development",
+        "Cloud Computing", "Cyber Security", "Blockchain"
     ]
 
     subject = st.selectbox(
@@ -194,7 +327,8 @@ with st.sidebar:
             "Study Notes Generator",
             "MCQ Quiz Generator",
             "Study Planner",
-            "Progress Tracker"
+            "Progress Tracker",
+            "Previous History"
         ],
         label_visibility="collapsed"
     )
@@ -231,7 +365,6 @@ language = st.selectbox(
 
 st.divider()
 
-
 # =====================================
 # AI CHAT
 # =====================================
@@ -240,9 +373,7 @@ if page == "AI Chat":
 
     st.subheader("💬 Ask Your Academic Questions")
 
-    st.caption(
-        f"Subject: {subject} | Format: {answer_format}"
-    )
+    st.caption(f"Subject: {subject} | Format: {answer_format}")
 
     question = st.text_area(
         "Type your question",
@@ -266,9 +397,7 @@ if page == "AI Chat":
             key="chat_pdf"
         )
 
-    uploaded_audio = st.audio_input(
-        "🎤 Record your question"
-    )
+    uploaded_audio = st.audio_input("🎤 Record your question")
 
     if st.button("🚀 Get Answer", use_container_width=True):
 
@@ -337,6 +466,12 @@ Instructions:
                     "content": answer
                 })
 
+                save_to_database(
+                    str(subject),
+                    question or "Uploaded question",
+                    answer
+                )
+
                 st.success("Answer generated successfully!")
 
                 st.subheader("📖 Your Answer")
@@ -360,7 +495,6 @@ Instructions:
                 st.code(str(e))
 
     if st.session_state.messages:
-
         st.divider()
         st.subheader("🕘 Previous Chat")
 
@@ -422,8 +556,13 @@ Use simple language.
 
                 try:
                     notes = ask_ai(prompt)
-
                     st.session_state.notes = notes
+
+                    save_to_database(
+                        str(subject),
+                        f"Study Notes: {topic}",
+                        notes
+                    )
 
                     st.success("Notes generated!")
                     st.markdown(notes)
@@ -432,7 +571,6 @@ Use simple language.
                     st.error(str(e))
 
     if st.session_state.notes:
-
         st.download_button(
             "⬇️ Download Notes",
             data=st.session_state.notes,
@@ -491,8 +629,13 @@ Make questions educational and accurate.
 
                 try:
                     quiz = ask_ai(prompt)
-
                     st.session_state.quiz = quiz
+
+                    save_to_database(
+                        str(subject),
+                        f"MCQ Quiz: {quiz_topic}",
+                        quiz
+                    )
 
                     st.success("Quiz generated!")
                     st.markdown(quiz)
@@ -501,7 +644,6 @@ Make questions educational and accurate.
                     st.error(str(e))
 
     if st.session_state.quiz:
-
         st.download_button(
             "⬇️ Download Quiz",
             data=st.session_state.quiz,
@@ -532,15 +674,11 @@ elif page == "Study Planner":
             st.warning("Enter a task.")
 
     st.divider()
-
     st.subheader("📋 Your Study Tasks")
 
     for i, item in enumerate(st.session_state.study_tasks):
 
-        done = st.checkbox(
-            item,
-            key=f"task_{i}"
-        )
+        done = st.checkbox(item, key=f"task_{i}")
 
         if done and item not in st.session_state.completed_tasks:
             st.session_state.completed_tasks.append(item)
@@ -568,17 +706,45 @@ elif page == "Progress Tracker":
     col3.metric("Pending", pending)
 
     if total > 0:
-
         progress = completed / total
-
         st.progress(progress)
-
-        st.write(
-            f"Your progress: {int(progress * 100)}%"
-        )
-
+        st.write(f"Your progress: {int(progress * 100)}%")
     else:
         st.info("Add tasks in Study Planner to track progress.")
+
+
+# =====================================
+# PREVIOUS HISTORY
+# =====================================
+
+elif page == "Previous History":
+
+    st.subheader("📚 Your Previous Questions & Answers")
+
+    try:
+        history = (
+            sb.table("student_data")
+            .select("created_at,subject,question,answer")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
+
+        if history.data:
+            for item in history.data:
+                with st.expander(
+                    f"📖 {item['subject']} - {item['question'][:70]}"
+                ):
+                    st.caption(f"Date: {item['created_at']}")
+                    st.markdown("**Question:**")
+                    st.write(item["question"])
+                    st.markdown("**Answer:**")
+                    st.markdown(item["answer"])
+        else:
+            st.info("No previous history found.")
+
+    except Exception as e:
+        st.error(f"Could not load history: {e}")
 
 
 # =====================================
