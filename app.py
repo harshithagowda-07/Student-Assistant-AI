@@ -1,325 +1,593 @@
 import streamlit as st
 import os
-from dotenv import load_dotenv
+import requests
 from google import genai
 from google.genai import types
+from gtts import gTTS
+from io import BytesIO
 
-load_dotenv()
+# =====================================
+# PAGE CONFIG
+# =====================================
 
 st.set_page_config(
     page_title="Student Assistant AI",
     page_icon="🎓",
-    layout="centered"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-API_KEY = os.getenv("GEMINI_API_KEY")
+# =====================================
+# API CONFIGURATION
+# =====================================
 
-# ---------------- PROFESSIONAL DESIGN ----------------
+API_KEY = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+
+MODEL = "gemini-3.8-flash"
+
+if not API_KEY:
+    st.error("Gemini API key is missing. Add GEMINI_API_KEY in Streamlit Secrets.")
+    st.stop()
+
+try:
+    client = genai.Client(api_key=API_KEY)
+except Exception as e:
+    st.error(f"API connection error: {e}")
+    st.stop()
+
+# =====================================
+# DESIGN
+# =====================================
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-* {
-    font-family: 'Inter', sans-serif;
-}
-
 .stApp {
-    background: linear-gradient(135deg, #F3F5FF 0%, #F8F7FF 50%, #EDF5FF 100%);
-    color: #172554;
+    background-color: #f5f7fc;
 }
-
-header {visibility: hidden;}
-
 .block-container {
-    max-width: 900px;
     padding-top: 2rem;
-    padding-bottom: 3rem;
 }
-
-.hero {
-    background: linear-gradient(120deg, #142B59, #3155A4, #6854B8);
-    padding: 34px 30px;
-    border-radius: 22px;
-    color: white;
-    box-shadow: 0 12px 30px rgba(37, 60, 120, 0.20);
-    margin-bottom: 30px;
-}
-
-.hero-tag {
-    color: #C9D8FF;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 2px;
-    margin-bottom: 12px;
-}
-
-.hero h1 {
-    font-size: 32px;
-    font-weight: 800;
-    color: white;
-    line-height: 1.25;
-    margin: 0;
-}
-
-.hero p {
-    color: #E0E8FF;
-    font-size: 14px;
-    margin-top: 12px;
-    margin-bottom: 0;
-}
-
-.section-heading {
-    font-size: 21px;
-    font-weight: 750;
-    color: #1B3264;
-    margin-bottom: 5px;
-}
-
-.section-subtitle {
-    font-size: 13px;
-    color: #71809E;
-    margin-bottom: 16px;
-}
-
-div[data-testid="stVerticalBlockBorderWrapper"] {
-    background: rgba(255,255,255,0.92);
-    border: 1px solid #E0E6F5;
-    border-radius: 18px;
-    box-shadow: 0 7px 24px rgba(35, 55, 100, 0.07);
-}
-
-.stTextInput input {
-    background: #F8FAFF !important;
-    color: #172554 !important;
-    border: 1px solid #D8E1F3 !important;
-    border-radius: 11px !important;
-    min-height: 48px;
-}
-
-.stTextInput input:focus {
-    border-color: #496CC2 !important;
-    box-shadow: 0 0 0 2px #DCE5FF !important;
-}
-
-.stButton button {
-    background: linear-gradient(100deg, #3155A4, #6554B8);
-    color: white !important;
-    border: none;
-    border-radius: 11px;
-    min-height: 48px;
-    font-weight: 700;
-    transition: 0.2s;
-}
-
-.stButton button:hover {
-    background: linear-gradient(100deg, #24458D, #5140A4);
-    border: none;
-    color: white !important;
-}
-
-.answer-card {
-    background: white;
-    border: 1px solid #DFE6F5;
-    border-left: 5px solid #536CC0;
-    padding: 22px;
-    border-radius: 15px;
-    margin-top: 20px;
-    box-shadow: 0 6px 20px rgba(35, 55, 100, 0.06);
-    color: #24365B;
-}
-
-.answer-heading {
-    color: #28488E;
-    font-size: 21px;
-    font-weight: 750;
-    margin-bottom: 12px;
-}
-
-.footer {
+.main-title {
     text-align: center;
-    color: #8995AF;
-    font-size: 12px;
-    margin-top: 40px;
-    padding: 15px;
+    color: #234b91;
+    font-size: 38px;
+    font-weight: 800;
 }
-
-.stCaption {
-    color: #71809E !important;
+.sub-title {
+    text-align: center;
+    color: #64748b;
+    font-size: 16px;
 }
-
+div[data-testid="stSidebar"] {
+    background-color: #edf2ff;
+}
+.stButton button {
+    border-radius: 10px;
+    font-weight: 600;
+}
 </style>
 """, unsafe_allow_html=True)
 
+# =====================================
+# SESSION STATE
+# =====================================
 
-# ---------------- HEADER ----------------
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-st.markdown("""
-<div class="hero">
-    <div class="hero-tag">✦ YOUR AI LEARNING COMPANION</div>
-    <h1>Welcome to Your<br>Smart Study Space</h1>
-    <p>Learn smarter. Understand better. Grow faster.</p>
-</div>
-""", unsafe_allow_html=True)
+if "notes" not in st.session_state:
+    st.session_state.notes = ""
+
+if "quiz" not in st.session_state:
+    st.session_state.quiz = ""
+
+if "study_tasks" not in st.session_state:
+    st.session_state.study_tasks = []
+
+if "completed_tasks" not in st.session_state:
+    st.session_state.completed_tasks = []
+
+# =====================================
+# HELPER FUNCTIONS
+# =====================================
+
+def ask_ai(prompt, attachments=None):
+    contents = [prompt]
+
+    if attachments:
+        contents.extend(attachments)
+
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=contents
+    )
+
+    return response.text or "No answer generated. Please try again."
 
 
-# ---------------- QUESTION BOX ----------------
+def make_voice(text, language):
+    codes = {
+        "English": "en",
+        "Kannada": "kn",
+        "Hindi": "hi"
+    }
 
-st.markdown("""
-<div class="section-heading">Ask Your Academic Questions</div>
-<div class="section-subtitle">
-Get clear explanations and smart answers for your studies.
-</div>
-""", unsafe_allow_html=True)
+    audio = BytesIO()
+
+    tts = gTTS(
+        text=text,
+        lang=codes[language]
+    )
+
+    tts.write_to_fp(audio)
+    audio.seek(0)
+
+    return audio
 
 
-with st.container(border=True):
+# =====================================
+# SIDEBAR
+# =====================================
 
-    question = st.text_input(
-        "Question",
-        placeholder="Type your academic question here...",
+with st.sidebar:
+
+    st.title("🎓 Student Assistant AI")
+    st.caption("Your Smart Study Partner")
+
+    st.divider()
+
+    st.subheader("📚 Select Subject")
+
+    subjects = [
+        "General",
+        "Python",
+        "Java",
+        "C Programming",
+        "C++",
+        "Data Structures",
+        "Algorithms",
+        "DBMS",
+        "Computer Networks",
+        "Operating Systems",
+        "Software Engineering",
+        "Mathematics",
+        "Artificial Intelligence",
+        "Machine Learning",
+        "IoT",
+        "Theory of Computation",
+        "Web Development",
+        "Cloud Computing",
+        "Cyber Security",
+        "Blockchain"
+    ]
+
+    subject = st.selectbox(
+        "Choose or type any subject",
+        subjects,
+        accept_new_options=True
+    )
+
+    st.divider()
+
+    st.subheader("📝 Answer Format")
+
+    answer_format = st.selectbox(
+        "Select answer style",
+        [
+            "Simple Explanation",
+            "VTU 2 Marks",
+            "VTU 5 Marks",
+            "VTU 10 Marks",
+            "Detailed Explanation",
+            "Point-wise Answer"
+        ]
+    )
+
+    st.divider()
+
+    st.subheader("⚡ Features")
+
+    page = st.radio(
+        "Choose feature",
+        [
+            "AI Chat",
+            "Study Notes Generator",
+            "MCQ Quiz Generator",
+            "Study Planner",
+            "Progress Tracker"
+        ],
         label_visibility="collapsed"
     )
 
-    st.markdown(
-        "<p style='font-size:12px;color:#71809E;margin-top:8px;'>"
-        "📎 Attach an image or 🎤 record your question"
-        "</p>",
-        unsafe_allow_html=True
+    st.divider()
+
+    st.write("💬 Total Questions:", len(st.session_state.messages) // 2)
+
+    if st.button("🗑️ Clear Chat", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
+
+
+# =====================================
+# MAIN HEADER
+# =====================================
+
+st.markdown(
+    '<div class="main-title">🎓 Student Assistant AI</div>',
+    unsafe_allow_html=True
+)
+
+st.markdown(
+    '<div class="sub-title">Your Smart Study Partner | Learn Smarter</div>',
+    unsafe_allow_html=True
+)
+
+st.divider()
+
+language = st.selectbox(
+    "🌐 Select Answer Language",
+    ["English", "Kannada", "Hindi"]
+)
+
+st.divider()
+
+
+# =====================================
+# AI CHAT
+# =====================================
+
+if page == "AI Chat":
+
+    st.subheader("💬 Ask Your Academic Questions")
+
+    st.caption(
+        f"Subject: {subject} | Format: {answer_format}"
     )
 
-    image_col, voice_col = st.columns(2)
+    question = st.text_area(
+        "Type your question",
+        placeholder="Example: Explain Python with an example...",
+        height=110
+    )
 
-    with image_col:
-        photo = st.file_uploader(
-            "📎 Image",
-            type=["jpg", "jpeg", "png"],
-            label_visibility="collapsed"
+    col1, col2 = st.columns(2)
+
+    with col1:
+        uploaded_image = st.file_uploader(
+            "🖼️ Upload Image",
+            type=["png", "jpg", "jpeg"],
+            key="chat_image"
         )
 
-    with voice_col:
-        audio = st.audio_input(
-            "🎤 Voice",
-            label_visibility="collapsed"
-        )
-
-    with st.expander("📄 Attach PDF Notes (Optional)"):
-        pdf = st.file_uploader(
-            "Choose PDF",
+    with col2:
+        uploaded_pdf = st.file_uploader(
+            "📄 Upload PDF",
             type=["pdf"],
-            label_visibility="collapsed"
+            key="chat_pdf"
         )
 
-    ask_button = st.button(
-        "✦  Ask Student Assistant",
-        use_container_width=True
+    uploaded_audio = st.audio_input(
+        "🎤 Record your question"
     )
 
+    if st.button("🚀 Get Answer", use_container_width=True):
 
-# ---------------- IMAGE PREVIEW ----------------
+        if not question.strip() and not uploaded_image and not uploaded_pdf and not uploaded_audio:
+            st.warning("Please enter a question or upload a file.")
+            st.stop()
 
-if photo:
-    st.image(photo, caption="Attached Image", use_container_width=True)
+        prompt = f"""
+You are Student Assistant AI, a helpful academic tutor.
 
-if audio:
-    st.audio(audio)
+Subject: {subject}
+Answer language: {language}
+Answer format: {answer_format}
 
-
-# ---------------- AI RESPONSE ----------------
-
-if ask_button:
-
-    if not API_KEY:
-        st.error("API key not found. Please check your .env file.")
-
-    elif not question.strip() and not photo and not audio and not pdf:
-        st.warning("Please enter a question or attach a file.")
-
-    else:
-        try:
-            client = genai.Client(api_key=API_KEY)
-
-            prompt = """
-You are Student Assistant AI, a professional academic study partner.
-
-Your job is to help students understand academic subjects.
+Student question:
+{question}
 
 Instructions:
-1. Give accurate and clear answers.
-2. Explain concepts in simple language.
-3. Give examples wherever useful.
-4. Use headings and bullet points for long answers.
-5. Help engineering students with technical subjects.
-6. If the student asks in Kannada, answer in Kannada.
-7. If the student asks in English, answer in simple English.
-8. Read questions from uploaded images and PDFs.
-9. Understand voice questions and answer them.
-10. Be friendly, professional and educational.
+1. Explain in simple language.
+2. Give examples wherever useful.
+3. Use headings and points.
+4. Follow VTU marks format when selected.
+5. For 10 marks, provide a detailed answer.
+6. Explain uploaded files if provided.
+7. Support custom typed subjects.
 """
 
-            contents = [prompt]
+        attachments = []
 
-            if question.strip():
-                contents.append("Student question: " + question)
+        if uploaded_image:
+            attachments.append(
+                types.Part.from_bytes(
+                    data=uploaded_image.getvalue(),
+                    mime_type=uploaded_image.type
+                )
+            )
 
-            if photo:
-                contents.append(
-                    types.Part.from_bytes(
-                        data=photo.getvalue(),
-                        mime_type=photo.type
-                    )
+        if uploaded_pdf:
+            attachments.append(
+                types.Part.from_bytes(
+                    data=uploaded_pdf.getvalue(),
+                    mime_type="application/pdf"
+                )
+            )
+
+        if uploaded_audio:
+            attachments.append(
+                types.Part.from_bytes(
+                    data=uploaded_audio.getvalue(),
+                    mime_type=uploaded_audio.type or "audio/wav"
+                )
+            )
+
+        with st.spinner("🤖 Preparing your answer..."):
+
+            try:
+                answer = ask_ai(prompt, attachments)
+
+                st.session_state.messages.append({
+                    "role": "user",
+                    "content": question or "Uploaded question"
+                })
+
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": answer
+                })
+
+                st.success("Answer generated successfully!")
+
+                st.subheader("📖 Your Answer")
+                st.markdown(answer)
+
+                st.download_button(
+                    "⬇️ Download Answer",
+                    data=answer,
+                    file_name="student_answer.txt",
+                    mime="text/plain"
                 )
 
-            if audio:
-                contents.append(
-                    types.Part.from_bytes(
-                        data=audio.getvalue(),
-                        mime_type=audio.type or "audio/wav"
-                    )
-                )
+                try:
+                    audio = make_voice(answer, language)
+                    st.audio(audio, format="audio/mp3")
+                except Exception as e:
+                    st.info(f"Voice unavailable: {e}")
 
-            if pdf:
-                contents.append(
-                    types.Part.from_bytes(
-                        data=pdf.getvalue(),
-                        mime_type="application/pdf"
-                    )
-                )
+            except Exception as e:
+                st.error("Could not generate answer.")
+                st.code(str(e))
 
-            with st.spinner("✦ Student Assistant is preparing your answer..."):
+    if st.session_state.messages:
 
-                response = client.models.generate_content(
-                    model="gemini-3.5-flash",
-                    contents=contents
-                )
+        st.divider()
+        st.subheader("🕘 Previous Chat")
 
-            if response.text:
-                st.markdown("""
-                <div class="answer-heading">✦ Your AI Answer</div>
-                """, unsafe_allow_html=True)
-
-                st.markdown(
-                    '<div class="answer-card">',
-                    unsafe_allow_html=True
-                )
-
-                st.markdown(response.text)
-
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            else:
-                st.warning("No text answer received. Please try again.")
-
-        except Exception as e:
-            st.error("Something went wrong. Please check your API setup.")
-            st.caption(str(e))
+        for msg in st.session_state.messages:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
 
 
-# ---------------- FOOTER ----------------
+# =====================================
+# STUDY NOTES GENERATOR
+# =====================================
 
-st.markdown("""
-<div class="footer">
-    STUDENT ASSISTANT AI &nbsp; | &nbsp; SMART STUDY PARTNER<br>
-    Designed for Smarter Learning ✦
-</div>
-""", unsafe_allow_html=True)
+elif page == "Study Notes Generator":
+
+    st.subheader("📚 AI Study Notes Generator")
+
+    topic = st.text_input(
+        "Enter topic",
+        placeholder="Example: Python Functions"
+    )
+
+    note_type = st.selectbox(
+        "Notes Type",
+        [
+            "Short Notes",
+            "Detailed Notes",
+            "VTU Exam Notes",
+            "Important Points",
+            "Last Minute Revision"
+        ]
+    )
+
+    if st.button("✨ Generate Notes", use_container_width=True):
+
+        if not topic.strip():
+            st.warning("Enter a topic.")
+        else:
+
+            prompt = f"""
+Create academic study notes.
+
+Subject: {subject}
+Topic: {topic}
+Language: {language}
+Notes type: {note_type}
+
+Include:
+1. Introduction
+2. Important concepts
+3. Definitions
+4. Examples
+5. Key points
+6. Conclusion
+
+Use simple language.
+"""
+
+            with st.spinner("Creating notes..."):
+
+                try:
+                    notes = ask_ai(prompt)
+
+                    st.session_state.notes = notes
+
+                    st.success("Notes generated!")
+                    st.markdown(notes)
+
+                except Exception as e:
+                    st.error(str(e))
+
+    if st.session_state.notes:
+
+        st.download_button(
+            "⬇️ Download Notes",
+            data=st.session_state.notes,
+            file_name="study_notes.txt",
+            mime="text/plain"
+        )
+
+
+# =====================================
+# MCQ QUIZ GENERATOR
+# =====================================
+
+elif page == "MCQ Quiz Generator":
+
+    st.subheader("🧠 MCQ Quiz Generator")
+
+    quiz_topic = st.text_input(
+        "Enter quiz topic",
+        placeholder="Example: DBMS Normalization"
+    )
+
+    number = st.selectbox(
+        "Number of Questions",
+        [5, 10, 15, 20]
+    )
+
+    difficulty = st.selectbox(
+        "Difficulty",
+        ["Easy", "Medium", "Hard"]
+    )
+
+    if st.button("🎯 Generate Quiz", use_container_width=True):
+
+        if not quiz_topic.strip():
+            st.warning("Enter a topic.")
+        else:
+
+            prompt = f"""
+Create {number} multiple choice questions.
+
+Subject: {subject}
+Topic: {quiz_topic}
+Difficulty: {difficulty}
+Language: {language}
+
+For every question provide:
+- Question
+- Four options A, B, C, D
+- Correct answer
+- Short explanation
+
+Make questions educational and accurate.
+"""
+
+            with st.spinner("Generating quiz..."):
+
+                try:
+                    quiz = ask_ai(prompt)
+
+                    st.session_state.quiz = quiz
+
+                    st.success("Quiz generated!")
+                    st.markdown(quiz)
+
+                except Exception as e:
+                    st.error(str(e))
+
+    if st.session_state.quiz:
+
+        st.download_button(
+            "⬇️ Download Quiz",
+            data=st.session_state.quiz,
+            file_name="student_quiz.txt",
+            mime="text/plain"
+        )
+
+
+# =====================================
+# STUDY PLANNER
+# =====================================
+
+elif page == "Study Planner":
+
+    st.subheader("📅 Personal Study Planner")
+
+    task = st.text_input(
+        "Enter study task",
+        placeholder="Example: Complete DBMS Module 2"
+    )
+
+    if st.button("➕ Add Task"):
+
+        if task.strip():
+            st.session_state.study_tasks.append(task.strip())
+            st.success("Task added!")
+        else:
+            st.warning("Enter a task.")
+
+    st.divider()
+
+    st.subheader("📋 Your Study Tasks")
+
+    for i, item in enumerate(st.session_state.study_tasks):
+
+        done = st.checkbox(
+            item,
+            key=f"task_{i}"
+        )
+
+        if done and item not in st.session_state.completed_tasks:
+            st.session_state.completed_tasks.append(item)
+
+        elif not done and item in st.session_state.completed_tasks:
+            st.session_state.completed_tasks.remove(item)
+
+
+# =====================================
+# PROGRESS TRACKER
+# =====================================
+
+elif page == "Progress Tracker":
+
+    st.subheader("📊 Learning Progress")
+
+    total = len(st.session_state.study_tasks)
+    completed = len(st.session_state.completed_tasks)
+    pending = total - completed
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Total Tasks", total)
+    col2.metric("Completed", completed)
+    col3.metric("Pending", pending)
+
+    if total > 0:
+
+        progress = completed / total
+
+        st.progress(progress)
+
+        st.write(
+            f"Your progress: {int(progress * 100)}%"
+        )
+
+    else:
+        st.info("Add tasks in Study Planner to track progress.")
+
+
+# =====================================
+# FOOTER
+# =====================================
+
+st.divider()
+
+st.markdown(
+    "<center>🎓 Student Assistant AI | Smart Learning Made Simple</center>",
+    unsafe_allow_html=True
+)
